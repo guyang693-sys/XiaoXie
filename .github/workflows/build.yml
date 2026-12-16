@@ -1,0 +1,52 @@
+# SPDX-License-Identifier: GPL-3.0-only
+name: Build and self-test
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows build and self-test
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Build XiaoXie
+        shell: pwsh
+        run: ./source/build.ps1
+
+      - name: Run embedded self-test
+        shell: pwsh
+        run: |
+          $report = Join-Path $env:RUNNER_TEMP 'xiaoxie-self-test.txt'
+          $process = Start-Process -FilePath './source/dist/XiaoXie.exe' -ArgumentList '--self-test', $report -Wait -PassThru
+          Get-Content -LiteralPath $report -Encoding UTF8
+          if ($process.ExitCode -ne 0) {
+            throw "Self-test failed with exit code $($process.ExitCode)."
+          }
+          $passes = (Get-Content -LiteralPath $report -Encoding UTF8 | Where-Object { $_ -like 'PASS *' }).Count
+          if ($passes -ne 30) {
+            throw "Expected 30 passing checks, got $passes."
+          }
+
+      - name: Verify GPL notices
+        shell: pwsh
+        run: |
+          if (-not (Select-String -LiteralPath ./LICENSE -Pattern 'GNU GENERAL PUBLIC LICENSE' -Quiet)) {
+            throw 'GPL license text is missing.'
+          }
+          $sourceFiles = Get-ChildItem ./source -File | Where-Object { $_.Extension -in '.cs', '.ps1', '.py', '.manifest' }
+          foreach ($file in $sourceFiles) {
+            if (-not (Select-String -LiteralPath $file.FullName -Pattern 'SPDX-License-Identifier: GPL-3.0-only' -Quiet)) {
+              throw "Missing SPDX header: $($file.Name)"
+            }
+          }

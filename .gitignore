@@ -1,0 +1,17 @@
+# Build outputs
+source/dist/
+*.exe
+*.dll
+*.pdb
+self-test.txt
+
+# IDE and local user files
+.vs/
+.vscode/
+*.user
+*.suo
+*.tmp
+
+# Local runtime data
+settings.ini
+videos/
