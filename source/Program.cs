@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("XiaoXie")]
 [assembly: AssemblyProduct("小歇 XiaoXie")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 XiaoXie contributors. Licensed under GPL-3.0-only.")]
-[assembly: AssemblyVersion("1.1.0.0")]
-[assembly: AssemblyFileVersion("1.1.0.0")]
+[assembly: AssemblyVersion("1.2.0.0")]
+[assembly: AssemblyFileVersion("1.2.0.0")]
 
 namespace XiaoXie
 {
@@ -145,6 +145,26 @@ namespace XiaoXie
                 Check(log, ref ok, "video catalog topics", videoTopicsOk &&
                     (videos[4].Topics & VideoTopic.Quick) != 0 &&
                     (videos[3].Topics & VideoTopic.Shoulder) != 0);
+
+                ScreenSettings screen = ScreenSettings.CreateDefault();
+                screen.NightIntensity = 999;
+                screen.Sanitize();
+                Check(log, ref ok, "screen settings clamp", screen.NightIntensity == 60 && !screen.NightModeEnabled);
+                screen.NightModeEnabled = true;
+                screen.NightIntensity = 48;
+                ScreenSettingsStore.Save(screen);
+                ScreenSettings loadedScreen = ScreenSettingsStore.Load();
+                Check(log, ref ok, "screen settings roundtrip", loadedScreen.NightModeEnabled && loadedScreen.NightIntensity == 48);
+                Check(log, ref ok, "brightness percent mapping",
+                    BrightnessController.MapPercent(0, 100, 84) == 84 &&
+                    BrightnessController.MapPercent(20, 80, 50) == 50 &&
+                    BrightnessController.MapPercent(0, 100, 150) == 100 &&
+                    BrightnessController.MapPercent(0, 100, 0) == 0);
+                Check(log, ref ok, "night overlay opacity mapping",
+                    Math.Abs(NightOverlayManager.ComputeOpacity(10) - 0.062) < 0.0001 &&
+                    Math.Abs(NightOverlayManager.ComputeOpacity(35) - 0.117) < 0.0001 &&
+                    Math.Abs(NightOverlayManager.ComputeOpacity(60) - 0.172) < 0.0001 &&
+                    Math.Abs(NightOverlayManager.ComputeOpacity(999) - 0.172) < 0.0001);
 
                 AppSettings s = AppSettings.CreateDefault();
                 DateTime bed2330 = new DateTime(2026, 12, 16, 23, 30, 0);

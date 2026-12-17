@@ -45,8 +45,10 @@ namespace XiaoXie
         private const int HeaderHeight = 88;
         private readonly HealthEngine _engine;
         private readonly AlertManager _alerts;
+        private readonly ScreenController _screenController;
         private readonly DashboardView _dashboard;
         private readonly VideosView _videosView;
+        private readonly ScreenView _screenView;
         private readonly SettingsView _settingsView;
         private readonly Panel _contentPanel;
         private readonly System.Windows.Forms.Timer _uiTimer;
@@ -55,6 +57,7 @@ namespace XiaoXie
         private readonly ContextMenuStrip _statusMenu;
         private readonly ToolStripMenuItem _trayResume;
         private readonly ToolStripMenuItem _trayStartup;
+        private readonly ToolStripMenuItem _trayNight;
         private readonly Icon _appIcon;
         private DashboardState _lastDashboard;
         private DateTime _lastSaveAt;
@@ -69,6 +72,7 @@ namespace XiaoXie
         private Rectangle _dashTabRect;
         private Rectangle _settingsTabRect;
         private Rectangle _videoTabRect;
+        private Rectangle _screenTabRect;
         private Rectangle _statusRect;
 
         public MainForm()
@@ -77,6 +81,7 @@ namespace XiaoXie
             RuntimeState state = RuntimeState.CreateEmpty();
             StateStore.Load(settings, state);
             _engine = new HealthEngine(settings, state, DateTime.Now);
+            _screenController = new ScreenController();
             _alerts = new AlertManager(_engine, delegate { return _engine.Settings.SoundEnabled; }, StateChangedByAlert, OpenVideosFromAlert);
 
             Text = "小歇 · 健康提醒";
@@ -113,9 +118,12 @@ namespace XiaoXie
             _dashboard = new DashboardView();
             _videosView = new VideosView();
             _videosView.Visible = false;
+            _screenView = new ScreenView(_screenController);
+            _screenView.Visible = false;
             _settingsView = new SettingsView();
             _settingsView.Visible = false;
             _contentPanel.Controls.Add(_videosView);
+            _contentPanel.Controls.Add(_screenView);
             _contentPanel.Controls.Add(_settingsView);
             _contentPanel.Controls.Add(_dashboard);
             _settingsView.LoadSettings(_engine.Settings);
@@ -142,6 +150,10 @@ namespace XiaoXie
             waterItem.Click += delegate { TriggerManual(ReminderKind.Water); };
             ToolStripMenuItem videoItem = new ToolStripMenuItem("跟做视频");
             videoItem.Click += delegate { ShowMain(); ShowPage(2); };
+            ToolStripMenuItem screenItem = new ToolStripMenuItem("屏幕调节");
+            screenItem.Click += delegate { ShowMain(); ShowPage(3); };
+            _trayNight = new ToolStripMenuItem("夜间模式");
+            _trayNight.Click += delegate { _screenView.SetNightModeFromTray(!_screenView.NightEnabled); };
             ToolStripMenuItem pause30 = new ToolStripMenuItem("暂停 30 分钟");
             pause30.Click += delegate { PauseFor(30); };
             ToolStripMenuItem pause60 = new ToolStripMenuItem("暂停 1 小时");
@@ -160,6 +172,8 @@ namespace XiaoXie
             _trayMenu.Items.Add(moveItem);
             _trayMenu.Items.Add(waterItem);
             _trayMenu.Items.Add(videoItem);
+            _trayMenu.Items.Add(screenItem);
+            _trayMenu.Items.Add(_trayNight);
             _trayMenu.Items.Add(new ToolStripSeparator());
             _trayMenu.Items.Add(pause30);
             _trayMenu.Items.Add(pause60);
@@ -276,6 +290,7 @@ namespace XiaoXie
         private void TimerTick(object sender, EventArgs e)
         {
             DateTime now = DateTime.Now;
+            _screenController.OnTimer();
             List<ReminderRequest> due = _engine.Tick(now, IdleReader.GetIdleTime());
             if (due.Count > 0)
             {
@@ -337,8 +352,10 @@ namespace XiaoXie
             _dashboard.Visible = page == 0;
             _settingsView.Visible = page == 1;
             _videosView.Visible = page == 2;
+            _screenView.Visible = page == 3;
             if (page == 0) UpdateUi(true);
             if (page == 2) _videosView.RefreshLocalVideos();
+            if (page == 3) _screenView.Invalidate(true);
             Invalidate(new Rectangle(0, 0, ClientSize.Width, HeaderHeight));
         }
 
@@ -394,6 +411,7 @@ namespace XiaoXie
             _trayResume.Enabled = canResume;
             _trayResume.Text = now < _engine.State.PausedUntil ? "恢复提醒" : "取消今晚静音";
             _trayStartup.Checked = _engine.Settings.StartWithWindows;
+            _trayNight.Checked = _screenView.NightEnabled;
             _trayIcon.Text = _lastDashboard != null && _lastDashboard.Status == ReminderStatus.Paused
                 ? "小歇 · 已暂停"
                 : "小歇 · 健康提醒";
@@ -447,6 +465,7 @@ namespace XiaoXie
             _trayIcon.Dispose();
             _trayMenu.Dispose();
             _statusMenu.Dispose();
+            _screenController.Dispose();
             if (_exitEvent != null) _exitEvent.Set();
             base.OnFormClosed(e);
         }
@@ -479,6 +498,11 @@ namespace XiaoXie
                 ShowPage(2);
                 return true;
             }
+            if (keyData == (Keys.Control | Keys.D4))
+            {
+                ShowPage(3);
+                return true;
+            }
             return base.ProcessCmdKey(ref msg, keyData);
         }
 
@@ -494,9 +518,11 @@ namespace XiaoXie
             _dashTabRect = new Rectangle(304, 23, 106, 40);
             _settingsTabRect = new Rectangle(416, 23, 106, 40);
             _videoTabRect = new Rectangle(528, 23, 106, 40);
+            _screenTabRect = new Rectangle(640, 23, 106, 40);
             DrawTab(g, _dashTabRect, "今日节奏", _page == 0, _hover == 1);
             DrawTab(g, _settingsTabRect, "提醒设置", _page == 1, _hover == 2);
             DrawTab(g, _videoTabRect, "跟做视频", _page == 2, _hover == 3);
+            DrawTab(g, _screenTabRect, "屏幕调节", _page == 3, _hover == 4);
             DrawStatusButton(g);
             using (Pen line = new Pen(Theme.Line, 1f))
             {
@@ -563,7 +589,7 @@ namespace XiaoXie
 
             _statusRect = new Rectangle(ClientSize.Width - 32 - 190, 23, 190, 40);
             RectangleF r = new RectangleF(_statusRect.X + 0.5f, _statusRect.Y + 0.5f, _statusRect.Width - 1, _statusRect.Height - 1);
-            Theme.FillRound(g, _hover == 4 ? Theme.Blend(soft, accent, 0.08) : soft, r, 20f);
+            Theme.FillRound(g, _hover == 5 ? Theme.Blend(soft, accent, 0.08) : soft, r, 20f);
             Theme.DrawRound(g, Theme.Blend(accent, Color.White, 0.72), r, 20f, 1f);
             using (SolidBrush dot = new SolidBrush(accent))
             {
@@ -578,7 +604,8 @@ namespace XiaoXie
             if (_dashTabRect.Contains(e.Location)) next = 1;
             else if (_settingsTabRect.Contains(e.Location)) next = 2;
             else if (_videoTabRect.Contains(e.Location)) next = 3;
-            else if (_statusRect.Contains(e.Location)) next = 4;
+            else if (_screenTabRect.Contains(e.Location)) next = 4;
+            else if (_statusRect.Contains(e.Location)) next = 5;
             if (next != _hover)
             {
                 _hover = next;
@@ -616,6 +643,11 @@ namespace XiaoXie
                 if (_videoTabRect.Contains(e.Location))
                 {
                     ShowPage(2);
+                    return;
+                }
+                if (_screenTabRect.Contains(e.Location))
+                {
+                    ShowPage(3);
                     return;
                 }
                 if (_statusRect.Contains(e.Location))

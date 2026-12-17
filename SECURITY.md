@@ -8,8 +8,10 @@
 
 - 小歇默认不发起网络请求，不包含账号、遥测、广告或自动更新器。
 - 设置文件位于 `%APPDATA%\XiaoXie\settings.ini`。
+- 屏幕设置位于 `%APPDATA%\XiaoXie\screen.ini`。
 - 本地视频副本位于 `%APPDATA%\XiaoXie\videos`。
 - 开机启动仅写入当前用户的 `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`，不请求管理员权限。
+- 屏幕亮度通过 Windows 的 DDC/CI 或 WMI 接口直接作用于本机显示器，不经过网络；夜间覆盖层为点击穿透、无激活的本地窗口。
 
 ## 报告问题
 

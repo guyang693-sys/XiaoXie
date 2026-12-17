@@ -366,8 +366,7 @@ namespace XiaoXie
                 Theme.FillRound(g, Theme.TealSoft, circle, 22f);
                 DrawPlay(g, new RectangleF(circle.X + 16, circle.Y + 13, 15, 17), Theme.Teal);
                 Theme.DrawText(g, "还没有本地视频", Theme.F(11.5f, FontStyle.Bold), Theme.Ink, new Rectangle((int)empty.X + 88, (int)empty.Y + 24, 300, 28), TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
-                string dir = VideosDirectory;
-                Theme.DrawText(g, "点击右上角“导入本地视频”，文件会复制到 " + dir, Theme.F(9.5f), Theme.Muted, new Rectangle((int)empty.X + 88, (int)empty.Y + 54, (int)empty.Width - 116, 40), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.EndEllipsis);
+                Theme.DrawText(g, "点击右上角“导入本地视频”，文件会复制到 %APPDATA%\\XiaoXie\\videos", Theme.F(9.5f), Theme.Muted, new Rectangle((int)empty.X + 88, (int)empty.Y + 54, (int)empty.Width - 116, 40), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl | TextFormatFlags.EndEllipsis);
                 return;
             }
 
