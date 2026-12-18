@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Media;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 
 namespace XiaoXie
@@ -19,6 +20,7 @@ namespace XiaoXie
         private bool _suppressQueue;
         private int _moveSuggestionIndex;
         private int _eyeSuggestionIndex;
+        private int _waterSuggestionIndex;
 
         private static readonly string[] MoveSuggestions =
         {
@@ -35,6 +37,14 @@ namespace XiaoXie
             "看向 6 米外，慢慢眨眼",
             "让视线离开屏幕，望向窗外",
             "放松眉心，看向远处 20 秒"
+        };
+
+        private static readonly string[] WaterSuggestions =
+        {
+            "小口喝几口温水，别等口渴才喝",
+            "起身接一杯水，顺便走两步",
+            "补水时放松肩颈，慢一点吞咽",
+            "喝几口水，再回来继续手头的事"
         };
 
         public AlertManager(HealthEngine engine, Func<bool> soundEnabled, Action stateChanged, Action<ReminderKind> videoRequested)
@@ -80,13 +90,20 @@ namespace XiaoXie
                 suggestion = EyeSuggestions[_eyeSuggestionIndex % EyeSuggestions.Length];
                 _eyeSuggestionIndex++;
             }
+            else if (request.Kind == ReminderKind.Water)
+            {
+                suggestion = WaterSuggestions[_waterSuggestionIndex % WaterSuggestions.Length];
+                _waterSuggestionIndex++;
+            }
+            if (request.IsPreAlert) suggestion = "";
+            request.Suggestion = suggestion;
 
             ReminderForm form = new ReminderForm(request, suggestion);
             Rectangle area = Screen.FromPoint(Cursor.Position).WorkingArea;
             form.Location = new Point(area.Right - form.Width - 24, area.Bottom - form.Height - 24);
             _active = form;
             form.FormClosed += ActiveFormClosed;
-            if (_soundEnabled != null && _soundEnabled())
+            if (!request.IsPreAlert && _soundEnabled != null && _soundEnabled())
             {
                 try
                 {
@@ -99,8 +116,7 @@ namespace XiaoXie
                 {
                 }
             }
-            form.Show();
-            form.Activate();
+            form.ShowCardWithoutActivation();
         }
 
         private void ActiveFormClosed(object sender, FormClosedEventArgs e)
@@ -122,6 +138,14 @@ namespace XiaoXie
 
     internal sealed class ReminderForm : Form
     {
+        internal const double AutoDismissSeconds = 5.0;
+        internal const double CardOpacity = 0.94;
+        private const int SwShowNoActivate = 4;
+        private const uint SwpNoSize = 0x0001;
+        private const uint SwpNoMove = 0x0002;
+        private const uint SwpNoActivate = 0x0010;
+        private const uint SwpShowWindow = 0x0040;
+        private static readonly IntPtr HwndTopmost = new IntPtr(-1);
         private readonly ReminderRequest _request;
         private readonly string _suggestion;
         private readonly Color _accent;
@@ -141,7 +165,17 @@ namespace XiaoXie
         private bool _hoverVideo;
         private bool _hoverClose;
         private double _opacity;
+        private bool _fadingOut;
+        private bool _lifecycleStarted;
+        private DateTime _lastActivityAt;
+        private int _lastHintSeconds;
         public ReminderOutcome Outcome;
+
+        [DllImport("user32.dll")]
+        private static extern bool ShowWindow(IntPtr hwnd, int command);
+
+        [DllImport("user32.dll")]
+        private static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int width, int height, uint flags);
 
         public ReminderRequest Request
         {
@@ -150,12 +184,19 @@ namespace XiaoXie
 
         public bool OpenVideoAfterClose { get; private set; }
 
+        protected override bool ShowWithoutActivation
+        {
+            get { return true; }
+        }
+
         protected override CreateParams CreateParams
         {
             get
             {
                 CreateParams cp = base.CreateParams;
                 cp.ClassStyle |= 0x00020000;
+                // Keep reminder cards out of the foreground so typing is never interrupted.
+                cp.ExStyle |= 0x08000000;
                 return cp;
             }
         }
@@ -164,7 +205,7 @@ namespace XiaoXie
         {
             _request = request;
             _suggestion = suggestion;
-            Outcome = ReminderOutcome.Snoozed;
+            Outcome = request.IsPreAlert ? ReminderOutcome.DismissedSilently : ReminderOutcome.Snoozed;
 
             if (request.Kind == ReminderKind.Eye)
             {
@@ -191,13 +232,12 @@ namespace XiaoXie
                 _card = Color.FromArgb(255, 249, 244);
             }
 
-            bool compact = request.Kind == ReminderKind.Water;
+            bool compact = request.Kind == ReminderKind.Water || request.IsPreAlert;
             bool sleep = request.Kind == ReminderKind.WindDown || request.Kind == ReminderKind.Bedtime || request.Kind == ReminderKind.Overdue;
-            Width = compact ? 470 : (sleep ? 600 : 560);
+            Width = request.IsPreAlert ? 480 : (compact ? 470 : (sleep ? 600 : 560));
             Height = compact ? 252 : 292;
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
-            TopMost = true;
             StartPosition = FormStartPosition.Manual;
             KeyPreview = true;
             DoubleBuffered = true;
@@ -212,7 +252,7 @@ namespace XiaoXie
             _countdownTimer.Tick += CountdownTick;
 
             _fadeTimer = new Timer();
-            _fadeTimer.Interval = 18;
+            _fadeTimer.Interval = 20;
             _fadeTimer.Tick += FadeTick;
         }
 
@@ -233,22 +273,84 @@ namespace XiaoXie
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            BeginLifecycle();
+        }
+
+        internal void ShowCardWithoutActivation()
+        {
+            IntPtr handle = Handle;
+            UpdateWindowRegion();
+            BeginLifecycle();
+            ShowWindow(handle, SwShowNoActivate);
+            SetWindowPos(handle, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate | SwpShowWindow);
+        }
+
+        private void BeginLifecycle()
+        {
+            if (_lifecycleStarted) return;
+            _lifecycleStarted = true;
+            _lastActivityAt = DateTime.Now;
+            _lastHintSeconds = (int)AutoDismissSeconds;
             _fadeTimer.Start();
         }
 
         private void FadeTick(object sender, EventArgs e)
         {
-            _opacity += 0.14;
-            if (_opacity >= 1.0)
+            if (_counting || _finalized) return;
+            if (_fadingOut)
             {
-                _opacity = 1.0;
-                _fadeTimer.Stop();
+                _opacity -= 0.11;
+                if (_opacity <= 0.01)
+                {
+                    Finish(DefaultDismissOutcome());
+                    return;
+                }
+                Opacity = _opacity;
+                return;
             }
-            Opacity = _opacity;
+
+            if (_opacity < CardOpacity)
+            {
+                _opacity = Math.Min(CardOpacity, _opacity + 0.085);
+                Opacity = _opacity;
+                return;
+            }
+
+            double idleSeconds = (DateTime.Now - _lastActivityAt).TotalSeconds;
+            if (idleSeconds >= AutoDismissSeconds)
+            {
+                _fadingOut = true;
+                return;
+            }
+            int seconds = Math.Max(1, (int)Math.Ceiling(AutoDismissSeconds - idleSeconds));
+            if (seconds != _lastHintSeconds)
+            {
+                _lastHintSeconds = seconds;
+                Invalidate();
+            }
+        }
+
+        private ReminderOutcome DefaultDismissOutcome()
+        {
+            return _request.IsPreAlert ? ReminderOutcome.DismissedSilently : ReminderOutcome.Snoozed;
+        }
+
+        private void NoteUserActivity()
+        {
+            if (_finalized || _counting || _fadingOut) return;
+            _lastActivityAt = DateTime.Now;
+            if (_lastHintSeconds != (int)AutoDismissSeconds)
+            {
+                _lastHintSeconds = (int)AutoDismissSeconds;
+                Invalidate();
+            }
         }
 
         private void StartCountdown()
         {
+            _fadeTimer.Stop();
+            _opacity = CardOpacity;
+            Opacity = CardOpacity;
             int right = Right;
             int bottom = Bottom;
             Height = 370;
@@ -312,7 +414,7 @@ namespace XiaoXie
             if (!_finalized && !_silentClose)
             {
                 _finalized = true;
-                Outcome = ReminderOutcome.Snoozed;
+                Outcome = DefaultDismissOutcome();
             }
             base.OnFormClosing(e);
         }
@@ -354,7 +456,7 @@ namespace XiaoXie
 
         private bool ShowVideoButton
         {
-            get { return !_counting && _request.Kind == ReminderKind.Move; }
+            get { return !_counting && !_request.IsPreAlert && _request.Kind == ReminderKind.Move; }
         }
 
         private RectangleF CloseRect
@@ -405,9 +507,13 @@ namespace XiaoXie
             }
 
             int messageTop = (_request.Kind == ReminderKind.WindDown || _request.Kind == ReminderKind.Bedtime || _request.Kind == ReminderKind.Overdue) ? 98 : 86;
-            Theme.DrawText(g, _request.Message, Theme.F(11.5f), Theme.Ink, new Rectangle(28, messageTop, Width - 56, 76), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
+            string message = _request.Message;
+            if (!_request.IsPreAlert && !String.IsNullOrWhiteSpace(_request.Suggestion))
+                message += " " + _request.Suggestion + "。";
+            Theme.DrawText(g, message, Theme.F(11.5f), Theme.Ink, new Rectangle(28, messageTop, Width - 56, 76), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
 
             DrawButtons(g);
+            DrawAutoDismissHint(g);
         }
 
         private void DrawCountdown(Graphics g)
@@ -435,11 +541,13 @@ namespace XiaoXie
 
             int rightX = 228;
             Theme.DrawText(g, _remainingSeconds == 0 ? "时间到，做得很好" : "正在休息", Theme.F(10f, FontStyle.Bold), _accent, new Rectangle(rightX, 114, Width - rightX - 28, 24), TextFormatFlags.SingleLine);
-            string suggestion = _request.Kind == ReminderKind.Eye ? _suggestion : "试试这个动作";
+            string suggestion = !String.IsNullOrWhiteSpace(_suggestion) ? _suggestion : "让身体慢下来";
             Theme.DrawText(g, suggestion, Theme.F(17f, FontStyle.Bold), Theme.Ink, new Rectangle(rightX, 146, Width - rightX - 28, 78), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
-            string support = _request.Kind == ReminderKind.Eye
-                ? "把视线放远，慢慢眨眼；计时结束会自动记录。"
-                : "离开屏幕，慢慢活动，不必追求幅度；计时结束会自动记录。";
+            string support = !String.IsNullOrWhiteSpace(_request.CountdownSupport)
+                ? _request.CountdownSupport
+                : (_request.Kind == ReminderKind.Eye
+                    ? "把视线放远，慢慢眨眼；计时结束会自动记录。"
+                    : "离开屏幕，慢慢活动，不必追求幅度；计时结束会自动记录。");
             Theme.DrawText(g, support, Theme.F(10.5f), Theme.Muted, new Rectangle(rightX, 232, Width - rightX - 28, 52), TextFormatFlags.WordBreak | TextFormatFlags.TextBoxControl);
 
             RectangleF primary = PrimaryRect;
@@ -476,11 +584,20 @@ namespace XiaoXie
                 Theme.Centered(g, "跟做视频", Theme.F(10.5f, FontStyle.Bold), _accent, new Rectangle((int)video.X + 20, (int)video.Y, (int)video.Width - 24, (int)video.Height));
             }
 
+            if (_request.IsPreAlert) return;
             RectangleF secondary = SecondaryRect;
             Color fill2 = _hoverSecondary ? Theme.Blend(_soft, _accent, 0.10) : Color.White;
             Theme.FillRound(g, fill2, secondary, 8f);
             Theme.DrawRound(g, Theme.Blend(_accent, Color.White, 0.55), secondary, 8f, 1f);
             Theme.Centered(g, _request.SecondaryText, Theme.F(10.5f, FontStyle.Bold), _accent, Rectangle.Round(secondary));
+        }
+
+        private void DrawAutoDismissHint(Graphics g)
+        {
+            int seconds = Math.Max(1, _lastHintSeconds);
+            Theme.DrawText(g, seconds + " 秒后自动收起", Theme.F(9f), Theme.Muted,
+                new Rectangle(Width - 136, Height - 57, 122, 24),
+                TextFormatFlags.Right | TextFormatFlags.SingleLine | TextFormatFlags.VerticalCenter);
         }
 
         private void DrawClose(Graphics g)
@@ -528,18 +645,30 @@ namespace XiaoXie
             base.OnMouseLeave(e);
         }
 
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            NoteUserActivity();
+            base.OnMouseDown(e);
+        }
+
         protected override void OnMouseUp(MouseEventArgs e)
         {
+            NoteUserActivity();
             if (e.Button == MouseButtons.Left)
             {
                 PointF p = new PointF(e.X, e.Y);
                 if (CloseRect.Contains(p))
                 {
-                    Finish(ReminderOutcome.Snoozed);
+                    Finish(DefaultDismissOutcome());
                     return;
                 }
                 if (PrimaryRect.Contains(p))
                 {
+                    if (_request.IsPreAlert)
+                    {
+                        Finish(ReminderOutcome.DismissedSilently);
+                        return;
+                    }
                     if (_counting || _request.Kind == ReminderKind.Water || _request.Kind == ReminderKind.WindDown ||
                         _request.Kind == ReminderKind.Bedtime || _request.Kind == ReminderKind.Overdue)
                     {
@@ -551,7 +680,7 @@ namespace XiaoXie
                     }
                     return;
                 }
-                if (!_counting && SecondaryRect.Contains(p))
+                if (!_counting && !_request.IsPreAlert && SecondaryRect.Contains(p))
                 {
                     Finish(ReminderOutcome.Snoozed);
                     return;
@@ -568,13 +697,19 @@ namespace XiaoXie
 
         protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
         {
+            NoteUserActivity();
             if (keyData == Keys.Escape)
             {
-                Finish(ReminderOutcome.Snoozed);
+                Finish(DefaultDismissOutcome());
                 return true;
             }
             if (keyData == Keys.Enter && !_counting)
             {
+                if (_request.IsPreAlert)
+                {
+                    Finish(ReminderOutcome.DismissedSilently);
+                    return true;
+                }
                 if (_request.Kind == ReminderKind.Eye || _request.Kind == ReminderKind.Move) StartCountdown();
                 else Finish(ReminderOutcome.Completed);
                 return true;

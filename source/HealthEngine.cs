@@ -8,6 +8,8 @@ namespace XiaoXie
 {
     internal sealed class HealthEngine
     {
+        internal const int PreAlertLeadSeconds = 30;
+        internal const int ReminderMergeSeconds = 30;
         private AppSettings _settings;
         private readonly RuntimeState _state;
         private bool _wasNight;
@@ -16,6 +18,9 @@ namespace XiaoXie
         private DateTime _lastTick;
         private DateTime _pauseStartedAt;
         private DateTime _pauseEndsAt;
+        private DateTime _preNotifiedEyeDue;
+        private DateTime _preNotifiedMoveDue;
+        private DateTime _preNotifiedWaterDue;
         private double _cycleSeconds;
 
         public HealthEngine(AppSettings settings, RuntimeState state, DateTime now)
@@ -54,6 +59,11 @@ namespace XiaoXie
         }
 
         public List<ReminderRequest> Tick(DateTime now, TimeSpan idle)
+        {
+            return Tick(now, idle, false);
+        }
+
+        public List<ReminderRequest> Tick(DateTime now, TimeSpan idle, bool yieldWorkNotifications)
         {
             List<ReminderRequest> due = new List<ReminderRequest>();
             EnsureDay(now);
@@ -110,6 +120,7 @@ namespace XiaoXie
             }
             _lastTick = now;
 
+            bool emittedSleepRequest = false;
             if (_settings.SleepEnabled)
             {
                 InitializeSleepCycle(now);
@@ -119,6 +130,9 @@ namespace XiaoXie
                 {
                     _state.NextWindDown = DateTime.MinValue;
                     due.Add(BuildWindDown(target, false));
+                    emittedSleepRequest = true;
+                    ResetWorkSchedules(now);
+                    _cycleSeconds = 0;
                 }
             }
 
@@ -134,66 +148,65 @@ namespace XiaoXie
                 return due;
             }
 
-            if (_settings.EyeEnabled && now >= _state.NextEye)
-            {
-                _state.NextEye = now.AddMinutes(_settings.EyeMinutes);
-                due.Add(BuildEye(false));
-            }
-            if (_settings.MoveEnabled && now >= _state.NextMove)
-            {
-                _state.NextMove = now.AddMinutes(_settings.MoveMinutes);
-                due.Add(BuildMove(false));
-            }
-            if (_settings.WaterEnabled && now >= _state.NextWater)
-            {
-                _state.NextWater = now.AddMinutes(_settings.WaterMinutes);
-                due.Add(BuildWater(false));
-            }
+            if (!emittedSleepRequest) AppendWorkReminder(due, now, yieldWorkNotifications);
             return due;
         }
 
         public void HandleOutcome(ReminderRequest request, ReminderOutcome outcome, int snoozeMinutes, DateTime now)
         {
             if (request == null) return;
-            if (outcome == ReminderOutcome.DismissedSilently) return;
+            if (request.IsPreAlert || outcome == ReminderOutcome.DismissedSilently) return;
             int delay = Math.Max(1, snoozeMinutes);
             DateTime snoozeUntil = now.AddMinutes(delay);
 
-            if (request.Kind == ReminderKind.Eye)
+            if (request.Kind == ReminderKind.Eye || request.Kind == ReminderKind.Move || request.Kind == ReminderKind.Water)
             {
                 if (outcome == ReminderOutcome.Completed)
                 {
-                    _state.DoneEye++;
-                    _state.NextEye = now.AddMinutes(_settings.EyeMinutes);
+                    bool primaryMove = request.Kind == ReminderKind.Move;
+                    if (primaryMove)
+                    {
+                        _state.DoneMove++;
+                        if (_settings.EyeEnabled) _state.DoneEye++;
+                        if (_settings.WaterEnabled) _state.DoneWater++;
+                        _cycleSeconds = 0;
+                        ResetWorkSchedules(now);
+                    }
+                    else
+                    {
+                        List<ReminderKind> completed = IncludedOrPrimary(request);
+                        for (int i = 0; i < completed.Count; i++)
+                        {
+                            ReminderKind kind = completed[i];
+                            if (kind == ReminderKind.Eye)
+                            {
+                                _state.DoneEye++;
+                                _state.NextEye = now.AddMinutes(_settings.EyeMinutes);
+                            }
+                            else if (kind == ReminderKind.Water)
+                            {
+                                _state.DoneWater++;
+                                _state.NextWater = now.AddMinutes(_settings.WaterMinutes);
+                            }
+                            else if (kind == ReminderKind.Move)
+                            {
+                                _state.DoneMove++;
+                                _cycleSeconds = 0;
+                                ResetWorkSchedules(now);
+                            }
+                        }
+                    }
                 }
                 else
                 {
-                    _state.NextEye = Earlier(_state.NextEye, snoozeUntil, now);
-                }
-            }
-            else if (request.Kind == ReminderKind.Move)
-            {
-                if (outcome == ReminderOutcome.Completed)
-                {
-                    _state.DoneMove++;
-                    _cycleSeconds = 0;
-                    ResetWorkSchedules(now);
-                }
-                else
-                {
-                    _state.NextMove = Earlier(_state.NextMove, snoozeUntil, now);
-                }
-            }
-            else if (request.Kind == ReminderKind.Water)
-            {
-                if (outcome == ReminderOutcome.Completed)
-                {
-                    _state.DoneWater++;
-                    _state.NextWater = now.AddMinutes(_settings.WaterMinutes);
-                }
-                else
-                {
-                    _state.NextWater = Earlier(_state.NextWater, snoozeUntil, now);
+                    List<ReminderKind> postponed = IncludedOrPrimary(request);
+                    for (int i = 0; i < postponed.Count; i++)
+                    {
+                        ReminderKind kind = postponed[i];
+                        if (kind == ReminderKind.Eye) _state.NextEye = Earlier(_state.NextEye, snoozeUntil, now);
+                        else if (kind == ReminderKind.Move) _state.NextMove = Earlier(_state.NextMove, snoozeUntil, now);
+                        else if (kind == ReminderKind.Water) _state.NextWater = Earlier(_state.NextWater, snoozeUntil, now);
+                    }
                 }
             }
             else if (request.Kind == ReminderKind.WindDown)
@@ -483,6 +496,7 @@ namespace XiaoXie
             _state.NextEye = NormalizeOne(_state.NextEye, now, _settings.EyeMinutes);
             _state.NextMove = NormalizeOne(_state.NextMove, now, _settings.MoveMinutes);
             _state.NextWater = NormalizeOne(_state.NextWater, now, _settings.WaterMinutes);
+            ClearPreAlertMarks();
         }
 
         private static DateTime NormalizeOne(DateTime due, DateTime now, int minutes)
@@ -492,11 +506,191 @@ namespace XiaoXie
             return due;
         }
 
+        private void AppendWorkReminder(List<ReminderRequest> due, DateTime now, bool yieldWorkNotifications)
+        {
+            if (yieldWorkNotifications) return;
+            DateTime earliest = EarliestWorkDue();
+            if (earliest == DateTime.MinValue) return;
+
+            if (earliest <= now)
+            {
+                List<ReminderKind> group = CollectWorkCluster(earliest, now);
+                ReminderKind primary = SelectWorkPrimary(group);
+                for (int i = 0; i < group.Count; i++) ScheduleNextFrom(now, group[i]);
+                due.Add(BuildWorkGroup(primary, group, false));
+                return;
+            }
+
+            if (!_settings.PreAlertEnabled || HasNearWindDown(now)) return;
+            if (earliest > now.AddSeconds(PreAlertLeadSeconds)) return;
+
+            List<ReminderKind> upcoming = CollectWorkCluster(earliest, now);
+            bool hasUnnotified = false;
+            for (int i = 0; i < upcoming.Count; i++)
+            {
+                if (!WasPreNotified(upcoming[i])) hasUnnotified = true;
+            }
+            if (!hasUnnotified) return;
+
+            int seconds = Math.Max(1, (int)Math.Ceiling((earliest - now).TotalSeconds));
+            ReminderKind prePrimary = SelectWorkPrimary(upcoming);
+            for (int i = 0; i < upcoming.Count; i++) MarkPreNotified(upcoming[i]);
+            due.Add(BuildPreAlert(prePrimary, upcoming, seconds));
+        }
+
+        private DateTime EarliestWorkDue()
+        {
+            DateTime earliest = DateTime.MaxValue;
+            if (_settings.EyeEnabled && _state.NextEye < earliest) earliest = _state.NextEye;
+            if (_settings.MoveEnabled && _state.NextMove < earliest) earliest = _state.NextMove;
+            if (_settings.WaterEnabled && _state.NextWater < earliest) earliest = _state.NextWater;
+            return earliest == DateTime.MaxValue ? DateTime.MinValue : earliest;
+        }
+
+        private List<ReminderKind> CollectWorkCluster(DateTime anchorDue, DateTime now)
+        {
+            List<ReminderKind> kinds = new List<ReminderKind>();
+            DateTime mergeUntil = anchorDue.AddSeconds(ReminderMergeSeconds);
+            if (_settings.EyeEnabled && _state.NextEye != DateTime.MinValue && (_state.NextEye <= mergeUntil || _state.NextEye <= now)) kinds.Add(ReminderKind.Eye);
+            if (_settings.MoveEnabled && _state.NextMove != DateTime.MinValue && (_state.NextMove <= mergeUntil || _state.NextMove <= now)) kinds.Add(ReminderKind.Move);
+            if (_settings.WaterEnabled && _state.NextWater != DateTime.MinValue && (_state.NextWater <= mergeUntil || _state.NextWater <= now)) kinds.Add(ReminderKind.Water);
+            return kinds;
+        }
+
+        private static ReminderKind SelectWorkPrimary(List<ReminderKind> kinds)
+        {
+            if (kinds.Contains(ReminderKind.Move)) return ReminderKind.Move;
+            if (kinds.Contains(ReminderKind.Eye)) return ReminderKind.Eye;
+            return ReminderKind.Water;
+        }
+
+        private void ScheduleNextFrom(DateTime now, ReminderKind kind)
+        {
+            if (kind == ReminderKind.Eye) _state.NextEye = now.AddMinutes(_settings.EyeMinutes);
+            else if (kind == ReminderKind.Move) _state.NextMove = now.AddMinutes(_settings.MoveMinutes);
+            else if (kind == ReminderKind.Water) _state.NextWater = now.AddMinutes(_settings.WaterMinutes);
+        }
+
+        private bool HasNearWindDown(DateTime now)
+        {
+            if (!_settings.SleepEnabled || _state.NextWindDown == DateTime.MinValue) return false;
+            DateTime target = ScheduleLogic.CurrentTargetBed(now, _settings);
+            DateTime wind = _state.NextWindDown;
+            return wind >= now && wind < target && wind <= now.AddSeconds(PreAlertLeadSeconds * 2);
+        }
+
+        private bool WasPreNotified(ReminderKind kind)
+        {
+            if (kind == ReminderKind.Eye) return _preNotifiedEyeDue != DateTime.MinValue && _preNotifiedEyeDue == _state.NextEye;
+            if (kind == ReminderKind.Move) return _preNotifiedMoveDue != DateTime.MinValue && _preNotifiedMoveDue == _state.NextMove;
+            return _preNotifiedWaterDue != DateTime.MinValue && _preNotifiedWaterDue == _state.NextWater;
+        }
+
+        private void MarkPreNotified(ReminderKind kind)
+        {
+            if (kind == ReminderKind.Eye) _preNotifiedEyeDue = _state.NextEye;
+            else if (kind == ReminderKind.Move) _preNotifiedMoveDue = _state.NextMove;
+            else _preNotifiedWaterDue = _state.NextWater;
+        }
+
+        private void ClearPreAlertMarks()
+        {
+            _preNotifiedEyeDue = DateTime.MinValue;
+            _preNotifiedMoveDue = DateTime.MinValue;
+            _preNotifiedWaterDue = DateTime.MinValue;
+        }
+
+        private List<ReminderKind> IncludedOrPrimary(ReminderRequest request)
+        {
+            if (request.IncludedKinds != null && request.IncludedKinds.Count > 0) return request.IncludedKinds;
+            List<ReminderKind> single = new List<ReminderKind>();
+            single.Add(request.Kind);
+            return single;
+        }
+
+        private ReminderRequest BuildWorkGroup(ReminderKind primary, List<ReminderKind> kinds, bool manual)
+        {
+            ReminderRequest r;
+            if (primary == ReminderKind.Move)
+            {
+                r = BuildMove(manual);
+                bool coversEye = _settings.EyeEnabled;
+                bool coversWater = _settings.WaterEnabled;
+                if (coversEye && coversWater)
+                {
+                    r.Title = "起身活动 · 护眼补水";
+                    r.Message = "离开椅子活动 " + _settings.MoveDurationMinutes + " 分钟。起身后先远眺、喝几口水，再放松肩颈。";
+                    r.CountdownSupport = "起身后先喝几口水、看向远处，再慢慢活动；计时结束会同时记录三项。";
+                }
+                else if (coversEye)
+                {
+                    r.Title = "起身活动 · 顺便远眺";
+                    r.Message = "离开椅子活动 " + _settings.MoveDurationMinutes + " 分钟。起身后先看向远处，让眼睛歇一歇。";
+                    r.CountdownSupport = "起身后先看向远处，再慢慢活动；计时结束会同时记录活动和远眺。";
+                }
+                else if (coversWater)
+                {
+                    r.Title = "起身活动 · 顺便补水";
+                    r.Message = "离开椅子活动 " + _settings.MoveDurationMinutes + " 分钟。起身后顺手喝几口水。";
+                    r.CountdownSupport = "起身后先喝几口水，再慢慢活动；计时结束会同时记录活动和补水。";
+                }
+            }
+            else if (primary == ReminderKind.Eye)
+            {
+                r = BuildEye(manual);
+                if (kinds.Contains(ReminderKind.Water))
+                {
+                    r.Title = "远眺一下 · 顺便补水";
+                    r.Message = "看向 6 米外，放慢眨眼 20 秒；结束后顺手喝几口水。";
+                    r.CountdownSupport = "把视线放远、慢慢眨眼；结束后顺手喝几口水，计时结束会自动记录。";
+                }
+            }
+            else
+            {
+                r = BuildWater(manual);
+            }
+            r.IncludedKinds = new List<ReminderKind>(kinds);
+            return r;
+        }
+
+        private ReminderRequest BuildPreAlert(ReminderKind primary, List<ReminderKind> kinds, int seconds)
+        {
+            ReminderRequest r = BuildWorkGroup(primary, kinds, false);
+            r.IsPreAlert = true;
+            r.Title = "休息预告 · 还有 " + seconds + " 秒";
+            r.PrimaryText = "知道了";
+            r.SecondaryText = "";
+            r.SnoozeMinutes = 0;
+            if (primary == ReminderKind.Move)
+            {
+                if (_settings.EyeEnabled && _settings.WaterEnabled)
+                    r.Message = "马上起身活动。可以先收尾当前这一步，等会儿顺便远眺、喝几口水。";
+                else if (_settings.EyeEnabled)
+                    r.Message = "马上起身活动。可以先收尾当前这一步，等会儿顺便让眼睛歇一歇。";
+                else if (_settings.WaterEnabled)
+                    r.Message = "马上起身活动。可以先收尾当前这一步，等会儿顺手喝几口水。";
+                else
+                    r.Message = "马上起身活动。可以先收尾当前这一步，准备离开椅子。";
+            }
+            else if (primary == ReminderKind.Eye)
+            {
+                r.Message = kinds.Contains(ReminderKind.Water)
+                    ? "马上让眼睛歇一歇。先把视线从屏幕移开，等会儿顺手喝几口水。"
+                    : "马上让眼睛歇一歇。先把视线从屏幕移开，给注意力一个短暂停顿。";
+            }
+            else
+            {
+                r.Message = "马上喝几口水。可以先把当前这句话收尾，不必等忙完再起身。";
+            }
+            return r;
+        }
+
         private void ResetWorkSchedules(DateTime now)
         {
             _state.NextEye = now.AddMinutes(_settings.EyeMinutes);
             _state.NextMove = now.AddMinutes(_settings.MoveMinutes);
             _state.NextWater = now.AddMinutes(_settings.WaterMinutes);
+            ClearPreAlertMarks();
         }
 
         private void InitializeSleepCycle(DateTime now)
@@ -533,6 +727,7 @@ namespace XiaoXie
             r.SnoozeMinutes = 5;
             r.DurationSeconds = 20;
             r.Manual = manual;
+            r.IncludedKinds.Add(ReminderKind.Eye);
             return r;
         }
 
@@ -547,6 +742,7 @@ namespace XiaoXie
             r.SnoozeMinutes = 5;
             r.DurationSeconds = _settings.MoveDurationMinutes * 60;
             r.Manual = manual;
+            r.IncludedKinds.Add(ReminderKind.Move);
             return r;
         }
 
@@ -560,6 +756,7 @@ namespace XiaoXie
             r.SecondaryText = "10 分钟后";
             r.SnoozeMinutes = 10;
             r.Manual = manual;
+            r.IncludedKinds.Add(ReminderKind.Water);
             return r;
         }
 

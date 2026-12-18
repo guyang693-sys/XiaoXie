@@ -27,6 +27,8 @@ namespace XiaoXie
         public int IdleResetMinutes;
         public bool SoundEnabled;
         public bool StartWithWindows;
+        public bool AutoYieldEnabled;
+        public bool PreAlertEnabled;
 
         public static AppSettings CreateDefault()
         {
@@ -48,6 +50,8 @@ namespace XiaoXie
             s.IdleResetMinutes = 5;
             s.SoundEnabled = true;
             s.StartWithWindows = false;
+            s.AutoYieldEnabled = true;
+            s.PreAlertEnabled = true;
             return s;
         }
 
@@ -71,6 +75,8 @@ namespace XiaoXie
             s.IdleResetMinutes = IdleResetMinutes;
             s.SoundEnabled = SoundEnabled;
             s.StartWithWindows = StartWithWindows;
+            s.AutoYieldEnabled = AutoYieldEnabled;
+            s.PreAlertEnabled = PreAlertEnabled;
             return s;
         }
 
@@ -174,6 +180,8 @@ namespace XiaoXie
             settings.IdleResetMinutes = 5;
             settings.SoundEnabled = true;
             settings.StartWithWindows = false;
+            settings.AutoYieldEnabled = true;
+            settings.PreAlertEnabled = true;
             state.PausedUntil = DateTime.MinValue;
             state.QuietUntil = DateTime.MinValue;
             state.NextEye = DateTime.MinValue;
@@ -217,6 +225,8 @@ namespace XiaoXie
                 settings.IdleResetMinutes = ReadInt(values, "pref.idle.minutes", settings.IdleResetMinutes);
                 settings.SoundEnabled = ReadBool(values, "pref.sound", settings.SoundEnabled);
                 settings.StartWithWindows = ReadBool(values, "pref.startup", settings.StartWithWindows);
+                settings.AutoYieldEnabled = ReadBool(values, "pref.yield", settings.AutoYieldEnabled);
+                settings.PreAlertEnabled = ReadBool(values, "pref.prealert", settings.PreAlertEnabled);
                 settings.Sanitize();
 
                 state.PausedUntil = ReadDate(values, "state.paused.until", DateTime.MinValue);
@@ -265,6 +275,8 @@ namespace XiaoXie
                 lines.Add("pref.idle.minutes=" + settings.IdleResetMinutes.ToString(CultureInfo.InvariantCulture));
                 lines.Add("pref.sound=" + Bool(settings.SoundEnabled));
                 lines.Add("pref.startup=" + Bool(settings.StartWithWindows));
+                lines.Add("pref.yield=" + Bool(settings.AutoYieldEnabled));
+                lines.Add("pref.prealert=" + Bool(settings.PreAlertEnabled));
                 lines.Add("state.paused.until=" + Date(state.PausedUntil));
                 lines.Add("state.quiet.until=" + Date(state.QuietUntil));
                 lines.Add("state.next.eye=" + Date(state.NextEye));
@@ -387,6 +399,10 @@ namespace XiaoXie
         public DateTime TargetBed;
         public DateTime WakeAt;
         public bool Manual;
+        public bool IsPreAlert;
+        public List<ReminderKind> IncludedKinds = new List<ReminderKind>();
+        public string Suggestion = "";
+        public string CountdownSupport = "";
     }
 
     internal sealed class ReminderSlotInfo

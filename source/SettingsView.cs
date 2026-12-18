@@ -15,6 +15,8 @@ namespace XiaoXie
         private readonly ToggleSwitch _sleepOn;
         private readonly ToggleSwitch _soundOn;
         private readonly ToggleSwitch _startupOn;
+        private readonly ToggleSwitch _autoYieldOn;
+        private readonly ToggleSwitch _preAlertOn;
         private readonly NumericUpDown _eyeMinutes;
         private readonly NumericUpDown _moveMinutes;
         private readonly NumericUpDown _moveDuration;
@@ -46,6 +48,8 @@ namespace XiaoXie
             _sleepOn = MakeToggle(Theme.Danger);
             _soundOn = MakeToggle(Theme.Teal);
             _startupOn = MakeToggle(Theme.Teal);
+            _autoYieldOn = MakeToggle(Theme.Teal);
+            _preAlertOn = MakeToggle(Theme.Teal);
             _eyeMinutes = MakeNumber(5, 120, 20, 5);
             _moveMinutes = MakeNumber(10, 180, 45, 5);
             _moveDuration = MakeNumber(1, 10, 3, 1);
@@ -81,7 +85,8 @@ namespace XiaoXie
             {
                 _eyeOn, _eyeMinutes, _moveOn, _moveMinutes, _moveDuration, _waterOn, _waterMinutes,
                 _sleepOn, _bedTime, _wakeTime, _windLead, _overdueEvery,
-                _soundOn, _startupOn, _idleMinutes, _resetButton, _saveButton
+                _soundOn, _startupOn, _autoYieldOn, _preAlertOn,
+                _idleMinutes, _resetButton, _saveButton
             });
 
             LayoutControls();
@@ -107,6 +112,8 @@ namespace XiaoXie
             _idleMinutes.Value = _current.IdleResetMinutes;
             _soundOn.Checked = _current.SoundEnabled;
             _startupOn.Checked = _current.StartWithWindows;
+            _autoYieldOn.Checked = _current.AutoYieldEnabled;
+            _preAlertOn.Checked = _current.PreAlertEnabled;
             _loading = false;
             IsDirty = false;
             Invalidate();
@@ -132,6 +139,8 @@ namespace XiaoXie
             s.IdleResetMinutes = (int)_idleMinutes.Value;
             s.SoundEnabled = _soundOn.Checked;
             s.StartWithWindows = _startupOn.Checked;
+            s.AutoYieldEnabled = _autoYieldOn.Checked;
+            s.PreAlertEnabled = _preAlertOn.Checked;
             s.Sanitize();
             return s;
         }
@@ -219,6 +228,8 @@ namespace XiaoXie
             _sleepOn.Location = new Point((int)l.Sleep.Right - rightPad - _sleepOn.Width, (int)l.Sleep.Y + 22);
             _soundOn.Location = new Point((int)l.Prefs.Right - rightPad - _soundOn.Width, (int)l.Prefs.Y + 94);
             _startupOn.Location = new Point((int)l.Prefs.Right - rightPad - _startupOn.Width, (int)l.Prefs.Y + 134);
+            _autoYieldOn.Location = new Point((int)l.Prefs.Right - rightPad - _autoYieldOn.Width, (int)l.Prefs.Y + 214);
+            _preAlertOn.Location = new Point((int)l.Prefs.Right - rightPad - _preAlertOn.Width, (int)l.Prefs.Y + 254);
 
             _eyeMinutes.Location = NumberLocation(l.Eye, 100);
             _moveMinutes.Location = NumberLocation(l.Move, 100);
@@ -230,7 +241,7 @@ namespace XiaoXie
             _wakeTime.Location = new Point((int)l.Sleep.Right - 112, (int)l.Sleep.Y + 137);
             _idleMinutes.Location = new Point((int)l.Prefs.Right - 208, (int)l.Prefs.Y + 173);
 
-            int buttonY = Math.Max(640, ClientSize.Height - 52);
+            int buttonY = Math.Max(716, ClientSize.Height - 52);
             _saveButton.Location = new Point(ClientSize.Width - 32 - _saveButton.Width, buttonY);
             _resetButton.Location = new Point(_saveButton.Left - 12 - _resetButton.Width, buttonY);
         }
@@ -252,7 +263,7 @@ namespace XiaoXie
             l.Move = new RectangleF(margin, top + 178, colW, 194);
             l.Water = new RectangleF(margin, top + 386, colW, 158);
             l.Sleep = new RectangleF(margin + colW + gap, top, colW, 372);
-            l.Prefs = new RectangleF(margin + colW + gap, top + 386, colW, 224);
+            l.Prefs = new RectangleF(margin + colW + gap, top + 386, colW, 300);
             return l;
         }
 
@@ -294,6 +305,8 @@ namespace XiaoXie
             DrawSettingLabel(g, l.Prefs, 94, "提醒音");
             DrawSettingLabel(g, l.Prefs, 134, "开机后自动启动（最小化到托盘）");
             DrawSettingLabel(g, l.Prefs, 174, "离开电脑超过");
+            DrawSettingLabel(g, l.Prefs, 214, "全屏或演示时自动延后工作提醒");
+            DrawSettingLabel(g, l.Prefs, 254, "休息前 30 秒显示预告");
             DrawIdleSuffix(g, l.Prefs, 174);
 
             if (IsDirty)

@@ -15,8 +15,8 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("XiaoXie")]
 [assembly: AssemblyProduct("小歇 XiaoXie")]
 [assembly: AssemblyCopyright("Copyright (c) 2026 XiaoXie contributors. Licensed under GPL-3.0-only.")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.3.0.0")]
+[assembly: AssemblyFileVersion("1.3.0.0")]
 
 namespace XiaoXie
 {
@@ -127,7 +127,16 @@ namespace XiaoXie
             try
             {
                 Environment.SetEnvironmentVariable("XIAOXIE_DATA_DIR", tempDir);
-                Check(log, ref ok, "defaults", AppSettings.CreateDefault().EyeMinutes == 20 && AppSettings.CreateDefault().BedHour == 23);
+                AppSettings defaults = AppSettings.CreateDefault();
+                Check(log, ref ok, "defaults", defaults.EyeMinutes == 20 && defaults.BedHour == 23 && defaults.AutoYieldEnabled && defaults.PreAlertEnabled);
+                Check(log, ref ok, "notification yield states",
+                    NotificationStateProbe.IsBlockingState(2) &&
+                    NotificationStateProbe.IsBlockingState(3) &&
+                    NotificationStateProbe.IsBlockingState(4) &&
+                    !NotificationStateProbe.IsBlockingState(5));
+                Check(log, ref ok, "reminder fade settings",
+                    Math.Abs(ReminderForm.AutoDismissSeconds - 5.0) < 0.001 &&
+                    Math.Abs(ReminderForm.CardOpacity - 0.94) < 0.001);
 
                 List<CuratedVideo> videos = VideosView.CreateCatalog();
                 HashSet<string> videoIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -195,6 +204,8 @@ namespace XiaoXie
                 custom.OverdueMinutes = 10;
                 custom.SoundEnabled = false;
                 custom.StartWithWindows = true;
+                custom.AutoYieldEnabled = false;
+                custom.PreAlertEnabled = false;
                 RuntimeState st = RuntimeState.CreateEmpty();
                 DateTime stamp = new DateTime(2026, 12, 16, 21, 15, 0);
                 st.NextMove = stamp.AddMinutes(30);
@@ -208,13 +219,19 @@ namespace XiaoXie
                 Check(log, ref ok, "settings file roundtrip",
                     !loaded.EyeEnabled && loaded.MoveMinutes == 55 && loaded.BedHour == 0 && loaded.BedMinute == 45 &&
                     loaded.WakeHour == 8 && loaded.WindDownMinutes == 45 && loaded.OverdueMinutes == 10 &&
-                    !loaded.SoundEnabled && loaded.StartWithWindows && loadedState.DoneMove == 2 && loadedState.NextMove == stamp.AddMinutes(30));
+                    !loaded.SoundEnabled && loaded.StartWithWindows && !loaded.AutoYieldEnabled && !loaded.PreAlertEnabled &&
+                    loadedState.DoneMove == 2 && loadedState.NextMove == stamp.AddMinutes(30));
 
                 DateTime t0 = new DateTime(2026, 12, 16, 10, 0, 0);
                 HealthEngine engine = new HealthEngine(AppSettings.CreateDefault(), RuntimeState.CreateEmpty(), t0);
                 DashboardState initial = engine.GetDashboard(t0);
                 Check(log, ref ok, "next reminder is eye break", initial.NextKind.HasValue && initial.NextKind.Value == ReminderKind.Eye && initial.NextTimeText == "20:00");
-                Check(log, ref ok, "before due no trigger", engine.Tick(t0.AddMinutes(19).AddSeconds(59), TimeSpan.Zero).Count == 0);
+                Check(log, ref ok, "before pre-alert no trigger", engine.Tick(t0.AddMinutes(19).AddSeconds(29), TimeSpan.Zero).Count == 0);
+                List<ReminderRequest> preAlert = engine.Tick(t0.AddMinutes(19).AddSeconds(30), TimeSpan.Zero);
+                Check(log, ref ok, "pre-alert thirty seconds before due",
+                    preAlert.Count == 1 && preAlert[0].IsPreAlert && preAlert[0].Kind == ReminderKind.Eye &&
+                    preAlert[0].Title.Contains("30") && engine.State.NextEye == t0.AddMinutes(20));
+                Check(log, ref ok, "pre-alert appears once", engine.Tick(t0.AddMinutes(19).AddSeconds(31), TimeSpan.Zero).Count == 0);
                 List<ReminderRequest> eyeDue = engine.Tick(t0.AddMinutes(20), TimeSpan.Zero);
                 Check(log, ref ok, "eye due", eyeDue.Count == 1 && eyeDue[0].Kind == ReminderKind.Eye);
                 engine.HandleOutcome(eyeDue[0], ReminderOutcome.Completed, eyeDue[0].SnoozeMinutes, t0.AddMinutes(20).AddSeconds(5));
@@ -234,6 +251,77 @@ namespace XiaoXie
                 Check(log, ref ok, "move due", moveDue.Count == 1 && moveDue[0].Kind == ReminderKind.Move);
                 moveEngine.HandleOutcome(moveDue[0], ReminderOutcome.Completed, moveDue[0].SnoozeMinutes, m0.AddMinutes(48));
                 Check(log, ref ok, "move completion resets cycle", moveEngine.State.DoneMove == 1 && moveEngine.State.NextMove == m0.AddMinutes(93) && moveEngine.State.NextEye == m0.AddMinutes(68));
+
+                AppSettings noPreAlert = AppSettings.CreateDefault();
+                noPreAlert.PreAlertEnabled = false;
+                noPreAlert.SleepEnabled = false;
+                HealthEngine noPreEngine = new HealthEngine(noPreAlert, RuntimeState.CreateEmpty(), t0);
+                Check(log, ref ok, "pre-alert can be disabled", noPreEngine.Tick(t0.AddMinutes(19).AddSeconds(59), TimeSpan.Zero).Count == 0);
+
+                AppSettings merged = AppSettings.CreateDefault();
+                merged.EyeMinutes = 30;
+                merged.MoveMinutes = 60;
+                merged.WaterMinutes = 60;
+                merged.SleepEnabled = false;
+                RuntimeState mergeState = RuntimeState.CreateEmpty();
+                HealthEngine mergeEngine = new HealthEngine(merged, mergeState, t0);
+                List<ReminderRequest> mergedDue = mergeEngine.Tick(t0.AddMinutes(60), TimeSpan.Zero);
+                Check(log, ref ok, "coincident reminders merge to move",
+                    mergedDue.Count == 1 && mergedDue[0].Kind == ReminderKind.Move &&
+                    mergedDue[0].IncludedKinds.Contains(ReminderKind.Eye) &&
+                    mergedDue[0].IncludedKinds.Contains(ReminderKind.Move) &&
+                    mergedDue[0].IncludedKinds.Contains(ReminderKind.Water));
+                mergeEngine.HandleOutcome(mergedDue[0], ReminderOutcome.Completed, mergedDue[0].SnoozeMinutes, t0.AddMinutes(63));
+                Check(log, ref ok, "move completion covers eye and water",
+                    mergeEngine.State.DoneEye == 1 && mergeEngine.State.DoneMove == 1 && mergeEngine.State.DoneWater == 1 &&
+                    mergeEngine.State.NextEye == t0.AddMinutes(93) &&
+                    mergeEngine.State.NextMove == t0.AddMinutes(123) &&
+                    mergeEngine.State.NextWater == t0.AddMinutes(123));
+
+                AppSettings eyeWater = AppSettings.CreateDefault();
+                eyeWater.EyeMinutes = 30;
+                eyeWater.MoveEnabled = false;
+                eyeWater.WaterMinutes = 30;
+                eyeWater.SleepEnabled = false;
+                HealthEngine eyeWaterEngine = new HealthEngine(eyeWater, RuntimeState.CreateEmpty(), t0);
+                List<ReminderRequest> eyeWaterDue = eyeWaterEngine.Tick(t0.AddMinutes(30), TimeSpan.Zero);
+                Check(log, ref ok, "eye and water merge under eye",
+                    eyeWaterDue.Count == 1 && eyeWaterDue[0].Kind == ReminderKind.Eye &&
+                    eyeWaterDue[0].IncludedKinds.Contains(ReminderKind.Water));
+                eyeWaterEngine.HandleOutcome(eyeWaterDue[0], ReminderOutcome.Completed, eyeWaterDue[0].SnoozeMinutes, t0.AddMinutes(32));
+                Check(log, ref ok, "eye and water completion counted together",
+                    eyeWaterEngine.State.DoneEye == 1 && eyeWaterEngine.State.DoneWater == 1 &&
+                    eyeWaterEngine.State.NextEye == t0.AddMinutes(62) && eyeWaterEngine.State.NextWater == t0.AddMinutes(62));
+
+                AppSettings snoozeMerge = AppSettings.CreateDefault();
+                snoozeMerge.EyeMinutes = 30;
+                snoozeMerge.MoveMinutes = 60;
+                snoozeMerge.WaterMinutes = 60;
+                snoozeMerge.SleepEnabled = false;
+                snoozeMerge.PreAlertEnabled = false;
+                HealthEngine snoozeEngine = new HealthEngine(snoozeMerge, RuntimeState.CreateEmpty(), t0);
+                List<ReminderRequest> snoozeDue = snoozeEngine.Tick(t0.AddMinutes(60), TimeSpan.Zero);
+                snoozeEngine.HandleOutcome(snoozeDue[0], ReminderOutcome.Snoozed, 5, t0.AddMinutes(65));
+                Check(log, ref ok, "merged snooze postpones whole group",
+                    snoozeEngine.State.NextEye == t0.AddMinutes(70) &&
+                    snoozeEngine.State.NextMove == t0.AddMinutes(70) &&
+                    snoozeEngine.State.NextWater == t0.AddMinutes(70));
+                List<ReminderRequest> snoozeAgain = snoozeEngine.Tick(t0.AddMinutes(70), TimeSpan.Zero);
+                Check(log, ref ok, "merged group returns once", snoozeAgain.Count == 1 && snoozeAgain[0].Kind == ReminderKind.Move);
+
+                AppSettings yielded = AppSettings.CreateDefault();
+                yielded.EyeMinutes = 30;
+                yielded.MoveMinutes = 60;
+                yielded.WaterMinutes = 60;
+                yielded.SleepEnabled = false;
+                HealthEngine yieldEngine = new HealthEngine(yielded, RuntimeState.CreateEmpty(), t0);
+                List<ReminderRequest> whileYielded = yieldEngine.Tick(t0.AddMinutes(60), TimeSpan.Zero, true);
+                Check(log, ref ok, "fullscreen yield holds work reminders",
+                    whileYielded.Count == 0 && yieldEngine.State.NextEye == t0.AddMinutes(30));
+                List<ReminderRequest> afterYield = yieldEngine.Tick(t0.AddMinutes(61), TimeSpan.Zero, false);
+                Check(log, ref ok, "yielded reminders merge when focus returns",
+                    afterYield.Count == 1 && afterYield[0].Kind == ReminderKind.Move &&
+                    afterYield[0].IncludedKinds.Count == 3);
 
                 AppSettings sleepOnly = AppSettings.CreateDefault();
                 sleepOnly.EyeEnabled = false;

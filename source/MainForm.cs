@@ -85,8 +85,8 @@ namespace XiaoXie
             _alerts = new AlertManager(_engine, delegate { return _engine.Settings.SoundEnabled; }, StateChangedByAlert, OpenVideosFromAlert);
 
             Text = "小歇 · 健康提醒";
-            ClientSize = new Size(1040, 780);
-            MinimumSize = new Size(1016, 819);
+            ClientSize = new Size(1040, 870);
+            MinimumSize = new Size(1016, 909);
             StartPosition = FormStartPosition.CenterScreen;
             BackColor = Theme.Background;
             ForeColor = Theme.Ink;
@@ -291,7 +291,8 @@ namespace XiaoXie
         {
             DateTime now = DateTime.Now;
             _screenController.OnTimer();
-            List<ReminderRequest> due = _engine.Tick(now, IdleReader.GetIdleTime());
+            bool yieldWork = _engine.Settings.AutoYieldEnabled && NotificationStateProbe.ShouldYield();
+            List<ReminderRequest> due = _engine.Tick(now, IdleReader.GetIdleTime(), yieldWork);
             if (due.Count > 0)
             {
                 foreach (ReminderRequest request in due) _alerts.Enqueue(request);

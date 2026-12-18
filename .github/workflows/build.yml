@@ -34,8 +34,8 @@ jobs:
             throw "Self-test failed with exit code $($process.ExitCode)."
           }
           $passes = (Get-Content -LiteralPath $report -Encoding UTF8 | Where-Object { $_ -like 'PASS *' }).Count
-          if ($passes -ne 34) {
-            throw "Expected 34 passing checks, got $passes."
+          if ($passes -ne 47) {
+            throw "Expected 47 passing checks, got $passes."
           }
 
       - name: Verify GPL notices
